@@ -1,4 +1,4 @@
-# CodyNick_Gadgets_Updater — v4 complete
+# CodyNick_Gadgets_Updater — v4.7 complete
 
 Windows technician GUI for updating compatible CodyNick STM32 gadgets through
 an Arduino Uno CJP. Includes COM-port selection, a local firmware list, BIN
@@ -55,7 +55,7 @@ type or runtime behavior. Selecting the correct gadget firmware remains essentia
 The complete BIN is written at `0x08000800`. No first-2-KB skipping occurs inside
 the BIN. Device flash pages 0 and 1 are excluded by host and gateway firmware.
 Before writing, each flash block is read twice and a verified main-flash backup
-is saved. The application is erased and written page by page, preserving all
+is saved. Changed application pages are erased and written page by page, preserving all
 bytes after the BIN from the current backup. Each page and then the entire
 flash are verified. Preserved trailing data must suit the new application.
 
@@ -103,3 +103,62 @@ location is reused on restart, including from other copies of this updater.
 Manually typed paths are saved when starting an operation. If the saved files
 are moved or missing, automatic Arduino-package detection is tried again.
 The preference is local to this PC/user and is not committed to GitHub.
+
+## Device detection and named readback
+
+**Detect device…** prepares the Uno CJP and reads the gadget flash capacity and
+reserved bootloader area without gadget erase/write. The information text box
+shows PID, capacity, bootloader recognition and a capacity-based MCU suggestion.
+This cannot establish the exact chip package or gadget function.
+
+**Read back…** asks for a BIN filename and location before connecting. By default it reads
+the entire main flash once (enable the double-read checkbox for comparison), keeps the standard verified recovery backup, and
+exports a verified full-flash BIN to the selected location. Restore still uses
+the automatic backup's `backup.json`; the exported BIN includes the bootloader
+and must not be selected as an application firmware BIN.
+
+## v4.3 readback speed
+
+PC–CJP communication now uses 115200 baud with gateway v7. The gadget stays
+at 9600 baud, 8E1. Readback defaults to one device read with transport CRC and
+saved-file verification. Enable the double-read checkbox for independent reads
+and comparison. Upgrade and restore always retain double-read backups.
+The gateway is still uploaded before every operation. Physical throughput and
+115200-baud reliability require testing on the connected CJP hardware.
+
+## v4.4 upgrade speed
+
+Upgrade and restore skip unchanged application pages by default. Enable
+**Force rewrite all application pages** to rewrite even identical pages.
+Gateway v8 acknowledges each write without an additional block read; the host
+still verifies blank pages after erase, completed pages after writing, and the
+entire flash at the end (including skipped pages and the bootloader).
+Double-read recovery backups remain mandatory before upgrade and restore.
+An identical image reports Already up to date after final flash verification.
+
+## v4.5 Advanced readback options
+
+**Advanced…** controls the backup comparison read, erased-page blank check,
+written-page readback, final full-flash check, readback-only comparison and
+detection comparison. Force rewrite is also in this window. Apply commits
+changes; Cancel discards them; Restore defaults resets the draft controls.
+Settings are saved for the next run. Default programming checks are unchanged.
+A first flash read and verified saved recovery backup remain mandatory. Disabling
+checks reduces error detection; logs and completion text report the active checks.
+No per-block write readback is performed by gateway v8.
+
+## v4.6 timing and saved settings
+
+Readback, upgrade and restore completion/error dialogs report total elapsed time
+from operation start, including gateway preparation and connection prompts.
+Advanced Apply saves all options, including force rewrite, in the shared per-PC
+settings.json beside the remembered AVRDUDE path. Cancel leaves saved settings
+unchanged. Restore defaults followed by Apply saves the default values.
+
+## v4.7 progress and results
+
+Progress updates after each page read/write block and throughout final flash
+verification. Readback uses most of the bar for reading, then reaches 100%
+after files are saved. Success draws 100% before showing the result dialog.
+Completion dialogs show a short result and elapsed time; backup paths and
+verification details remain in the live log.

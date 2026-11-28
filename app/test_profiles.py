@@ -35,7 +35,7 @@ class BootloaderProfileTests(unittest.TestCase):
             with self.assertRaises(ValueError):load_k6(changed)
 
 class ProfileWorkflowTests(unittest.TestCase):
-    def run_workflow(self,mode,recognized):
+    def run_workflow(self,mode,recognized,verify_readback=False,read_options=None):
         import app
         import queue,threading
         from unittest.mock import patch
@@ -49,6 +49,10 @@ class ProfileWorkflowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             class Transport(FakeFlash):
                 end=BASE+32768
+                reads=0
+                def read(self,address,count):
+                    self.reads+=1
+                    return super().read(address,count)
                 def open(self):pass
                 def close(self):pass
                 def request(self,cmd,timeout=0):return b'\x20'
@@ -61,16 +65,50 @@ class ProfileWorkflowTests(unittest.TestCase):
             class UI:
                 events=queue.Queue();stop=threading.Event()
                 def log(self,t):pass
-                def stage(self,*a):pass
+                stages=[]
+                def stage(self,*a):self.stages.append(a)
                 def ask(self,*a):pass
                 def progress_value_fallback(self):return 0
             ui=UI()
-            with patch.object(app,'DATA',Path(d)),patch.object(app,'Link',return_value=link),patch.object(app.subprocess,'Popen',return_value=Process()):
-                app.App.worker(ui,mode,'COM6',Path('avr'),Path('conf'),image)
+            with patch.object(app,'DATA',Path(d)),patch.object(app,'Link',return_value=link),patch.object(app.subprocess,'Popen',return_value=Process()),patch.object(app.time,'monotonic',side_effect=[100.0,225.4]):
+                app.App.worker(ui,mode,'COM6',Path('avr'),Path('conf'),image,Path(d)/'named.bin' if mode=='backup' else None,verify_readback,False,read_options)
             backup=list(Path(d).glob('backups/*/original.bin'))
-            self.assertEqual(len(backup),1);self.assertEqual(backup[0].read_bytes(),flash)
-            event,result=ui.events.get_nowait();self.assertEqual(event,'finish')
+            if mode=='detect': self.assertEqual(backup,[])
+            else:
+                self.assertEqual(len(backup),1);self.assertEqual(backup[0].read_bytes(),flash)
+            if mode=='backup':
+                self.assertEqual((Path(d)/'named.bin').read_bytes(),flash)
+                self.assertEqual(link.reads,1024 if verify_readback else 512)
+            devices=[]
+            event,result=ui.events.get_nowait()
+            while event!='finish':
+                if event=='device': devices.append(result)
+                event,result=ui.events.get_nowait()
+            if mode!='detect': self.assertIn('Elapsed time: 2m 05.4s',result[1])
+            if result[0]:
+                self.assertEqual(ui.stages[-1][1],100)
+                self.assertLessEqual(len(result[1].splitlines()),4)
+                values=[pct for text,pct in ui.stages]
+                self.assertEqual(values,sorted(values))
+            if mode=='backup': self.assertTrue(any(80<pct<100 for text,pct in ui.stages))
+            self.assertTrue(devices)
+            if result[0]:
+                self.assertIn('32 KB',devices[-1]);self.assertIn('0x0444',devices[-1])
             return result,link,flash
+    def test_upgrade_with_checks_disabled_reports_no_full_verification(self):
+        result,link,_=self.run_workflow('upgrade',True,read_options={
+            'backup_twice':False,'verify_erase':False,'verify_page':False,'verify_final':False})
+        self.assertTrue(result[0],result[1]);self.assertEqual(link.reads,512)
+        self.assertIn('not read back',result[1]);self.assertNotIn('Full flash verification passed',result[1])
+    def test_verified_readback_reads_every_block_twice(self):
+        result,link,_=self.run_workflow('backup',True,verify_readback=True)
+        self.assertTrue(result[0],result[1]);self.assertEqual(link.pages,[]);self.assertEqual(link.writes,[])
+    def test_detect_recognized_device_without_writes_or_backup(self):
+        result,link,_=self.run_workflow('detect',True)
+        self.assertTrue(result[0],result[1]);self.assertEqual(link.pages,[]);self.assertEqual(link.writes,[])
+    def test_detect_unknown_bootloader_without_writes(self):
+        result,link,_=self.run_workflow('detect',False)
+        self.assertTrue(result[0],result[1]);self.assertEqual(link.pages,[]);self.assertEqual(link.writes,[])
     def test_unknown_bootloader_backup_is_readonly_and_succeeds(self):
         result,link,_=self.run_workflow('backup',False)
         self.assertTrue(result[0],result[1]);self.assertEqual(link.pages,[])
@@ -79,7 +117,7 @@ class ProfileWorkflowTests(unittest.TestCase):
         self.assertFalse(result[0]);self.assertIn('neither recognized',result[1]);self.assertEqual(link.pages,[])
     def test_k6_upgrade_32k_preserves_bootloader(self):
         result,link,flash=self.run_workflow('upgrade',True)
-        self.assertTrue(result[0],result[1]);self.assertEqual(link.pages[-1],31)
+        self.assertTrue(result[0],result[1]);self.assertEqual(link.pages,[2])
         self.assertEqual(link.memory[:2048],flash[:2048])
 
 if __name__=='__main__':unittest.main()

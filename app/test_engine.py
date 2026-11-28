@@ -27,10 +27,15 @@ class Tests(unittest.TestCase):
         self.assertEqual(bytes(f.memory),target)
         self.assertEqual(target[:2048],self.current[:2048])
         self.assertEqual(target[2048+len(self.image):],self.current[2048+len(self.image):])
-        self.assertEqual(f.pages,list(range(2,16)))
-    def test_identical_image_still_programmed(self):
+        self.assertEqual(f.pages,[2,3])
+    def test_identical_image_skips_all_writes_and_verifies(self):
+        target=make_target(self.current,self.image);f=FakeFlash(target);logs=[]
+        self.assertEqual(program(f,target,target,logs.append,lambda _:None),0)
+        self.assertEqual(f.pages,[]);self.assertEqual(f.writes,[])
+        self.assertTrue(any("FULL_FLASH_VERIFIED" in line for line in logs))
+    def test_force_rewrite_identical_image(self):
         target=make_target(self.current,self.image);f=FakeFlash(target)
-        program(f,target,target,lambda _:None,lambda _:None)
+        program(f,target,target,lambda _:None,lambda _:None,force_rewrite=True)
         self.assertTrue(f.writes);self.assertEqual(f.memory,target)
     def test_restore_damaged_app(self):
         damaged=self.current[:2048]+b'\x00'*(16384-2048);f=FakeFlash(damaged)
@@ -47,13 +52,59 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError): validate_image(self.image+b'\0'*15000,16384)
     def test_failed_erase_stops(self):
         f=FakeFlash(self.current);f.fail_erase=True
-        with self.assertRaises(RuntimeError): program(f,self.current,self.current,lambda _:None,lambda _:None)
+        with self.assertRaises(RuntimeError): program(f,self.current,self.current,lambda _:None,lambda _:None,force_rewrite=True)
         self.assertEqual(f.pages,[2]);self.assertEqual(f.writes,[])
     def test_stop_only_between_pages(self):
         f=FakeFlash(self.current)
         with self.assertRaises(RuntimeError):
-            program(f,self.current,self.current,lambda _:None,lambda _:None,lambda:bool(f.pages))
+            program(f,self.current,self.current,lambda _:None,lambda _:None,lambda:bool(f.pages),force_rewrite=True)
         self.assertEqual(f.pages,[2]);self.assertEqual(f.memory[:3072],self.current[:3072])
+    def test_page_verification_catches_bad_write_without_block_readback(self):
+        class BrokenWrite(FakeFlash):
+            def write(self,address,data): pass
+        f=BrokenWrite(self.current);target=make_target(self.current,self.image)
+        with self.assertRaisesRegex(RuntimeError,'Page 2 readback verification failed'):
+            program(f,self.current,target,lambda _:None,lambda _:None)
+        self.assertEqual(f.pages,[2])
+    def test_final_verification_includes_skipped_pages_and_bootloader(self):
+        for offset in [0,6*PAGE]:
+            with self.subTest(offset=offset):
+                f=FakeFlash(self.current);f.memory[offset]^=1
+                with self.assertRaisesRegex(RuntimeError,'Full flash verification failed'):
+                    program(f,self.current,self.current,lambda _:None,lambda _:None)
+                self.assertEqual(f.pages,[])
+    def test_advanced_verification_read_counts(self):
+        from itertools import product
+        class Counted(FakeFlash):
+            reads=0
+            def read(self,address,count):
+                self.reads+=1
+                return super().read(address,count)
+        target=bytearray(self.current);target[2*PAGE]^=1
+        for erase,page,final in product([False,True],repeat=3):
+            with self.subTest(erase=erase,page=page,final=final):
+                f=Counted(self.current);logs=[]
+                program(f,self.current,bytes(target),logs.append,lambda _:None,
+                        verify_erase=erase,verify_page=page,verify_final=final)
+                self.assertEqual(f.reads,16*erase+16*page+256*final)
+                self.assertEqual(f.memory,target);self.assertEqual(f.pages,[2])
+                self.assertEqual(any('FULL_FLASH_VERIFIED;' in line for line in logs),final)
+    def test_final_verification_catches_bad_write_with_page_check_disabled(self):
+        class Broken(FakeFlash):
+            def write(self,address,data): pass
+        f=Broken(self.current)
+        with self.assertRaisesRegex(RuntimeError,'Full flash verification failed'):
+            program(f,self.current,make_target(self.current,self.image),lambda _:None,lambda _:None,
+                    verify_erase=False,verify_page=False,verify_final=True)
+    def test_final_verification_reports_continuous_progress(self):
+        f=FakeFlash(self.current);values=[];phases=[]
+        program(f,self.current,make_target(self.current,self.image),lambda _:None,values.append,
+                phase=lambda name:phases.append((name,len(values))))
+        final_index=next(index for name,index in phases if name.startswith('Final'))
+        self.assertGreater(len(values[final_index:]),250)
+        self.assertEqual(values[-1],1.0)
+        self.assertEqual(values,sorted(values))
+        self.assertTrue(all(0<=v<=1 for v in values))
     def test_backup_roundtrip_and_tamper(self):
         with tempfile.TemporaryDirectory() as d:
             manifest=save_backup(d,self.current,'COM6');self.assertEqual(load_backup(manifest),self.current)
@@ -69,10 +120,22 @@ class Tests(unittest.TestCase):
         original=self.current*2;f=FakeFlash(original)
         target=make_target(original,self.image)
         program(f,original,target,lambda _:None,lambda _:None)
-        self.assertEqual(f.pages[-1],31);self.assertEqual(f.memory,target)
+        self.assertEqual(f.pages,[2,3]);self.assertEqual(f.memory,target)
+        last=bytearray(target);last[-1]^=1
+        program(f,target,bytes(last),lambda _:None,lambda _:None)
+        self.assertEqual(f.pages[-1],31);self.assertEqual(f.memory,last)
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_empty_upgrade_selection_has_actionable_error(self):
+        import app
+        from unittest.mock import Mock,patch
+        ui=Mock();ui.busy=False;ui.image.get.return_value=''
+        with patch.object(app.messagebox,'showerror') as error:
+            app.App.start(ui,'upgrade')
+        self.assertEqual(error.call_args.args[0],'Select firmware')
+        ui.remember_avrdude.assert_not_called()
+
     def test_gui_worker_upgrade_and_backup_before_writes(self):
         import app
         import queue
@@ -105,6 +168,7 @@ class WorkflowTests(unittest.TestCase):
             with patch.object(app,'DATA',Path(directory)),patch.object(app,'KNOWN_BOOT_SHA',app.sha(original[:2048])),patch.object(app,'Link',return_value=transport),patch.object(app.subprocess,'Popen',return_value=Process()):
                 ui=UI();app.App.worker(ui,'upgrade','COM6',Path('avrdude.exe'),Path('avrdude.conf'),image)
             event,outcome=ui.events.get_nowait()
+            while event!='finish': event,outcome=ui.events.get_nowait()
             self.assertEqual(event,'finish');self.assertTrue(outcome[0],outcome[1]);self.assertTrue(transport.closed)
             self.assertEqual(transport.memory,make_target(original,image))
 

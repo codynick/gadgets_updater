@@ -33,3 +33,29 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(load_avrdude(self.file,lambda:''),'')
 
 if __name__=='__main__':unittest.main()
+
+
+class AdvancedSettingsTests(unittest.TestCase):
+    def test_saved_booleans_and_other_preferences_survive(self):
+        from settings import save_advanced,load_advanced,save_avrdude
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);exe=root/'bin'/'avrdude.exe';conf=root/'etc'/'avrdude.conf'
+            exe.parent.mkdir();conf.parent.mkdir();exe.write_bytes(b'');conf.write_text('')
+            path=root/'settings.json'
+            save_avrdude(path,exe)
+            values={'verify_final':False,'readback_twice':True,'force_rewrite':True}
+            save_advanced(path,values);save_avrdude(path,exe)
+            self.assertEqual(load_advanced(path,{key:False for key in values}),values)
+            self.assertEqual(json.loads(path.read_text())['avrdude_path'],str(exe.resolve()))
+    def test_invalid_preferences_use_defaults(self):
+        from settings import load_advanced
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/'settings.json';defaults={'verify_final':True,'readback_twice':False}
+            for data in ['broken','[]','{"advanced":{"verify_final":"false","readback_twice":1}}']:
+                path.write_text(data);self.assertEqual(load_advanced(path,defaults),defaults)
+    def test_restore_defaults_can_be_saved(self):
+        from settings import save_advanced,load_advanced
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/'settings.json'
+            save_advanced(path,{'verify_final':False});save_advanced(path,{'verify_final':True})
+            self.assertEqual(load_advanced(path,{'verify_final':False}),{'verify_final':True})

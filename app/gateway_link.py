@@ -1,4 +1,4 @@
-"""CJP v5 serial transport. Main flash only; bootloader writes rejected."""
+"""CJP v8 serial transport. Main flash only; bootloader writes rejected."""
 import argparse
 import binascii
 import hashlib
@@ -37,7 +37,7 @@ class Link:
         self.log = log
         self.seq = 0
         self.end = END
-        self.serial = serial.Serial(port=None, baudrate=9600, parity=serial.PARITY_NONE,
+        self.serial = serial.Serial(port=None, baudrate=115200, parity=serial.PARITY_NONE,
                                     timeout=0.1, write_timeout=3)
         self.serial.port = port
         self.serial.dtr = False
@@ -52,8 +52,8 @@ class Link:
         banner = self.serial.read(self.serial.in_waiting).decode('ascii', errors='replace').strip()
         if banner:
             self.log(banner)
-        if self.request('P') != b'CJP5':
-            raise RuntimeError('Gateway v5 was not identified')
+        if self.request('P') != b'CJP8':
+            raise RuntimeError('Gateway v8 was not identified')
         self.log('PC_GATEWAY_OK')
 
     def exact(self, count, deadline):

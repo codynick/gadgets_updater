@@ -73,6 +73,7 @@ class FirmwareStoreTests(unittest.TestCase):
         self.assertEqual(source.read_bytes(),self.image)
     def test_packaged_sevensegment_metadata(self):
         rows=scan(Path(__file__).resolve().parent.parent/'firmware')
+        rows=[row for row in rows if row['path'].name=='sevensegment_original.bin']
         self.assertEqual(len(rows),1);self.assertEqual(rows[0]['size'],12072)
         self.assertEqual(rows[0]['error'],'')
 

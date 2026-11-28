@@ -20,12 +20,15 @@ def load_avrdude(settings_file,discover):
 
 def save_avrdude(settings_file,path):
     if not valid_avrdude(path):raise ValueError('AVRDUDE executable or matching configuration is missing.')
+    _save_preferences(settings_file,{'avrdude_path':str(Path(path).resolve())})
+
+def _save_preferences(settings_file,updates):
     settings_file=Path(settings_file);settings_file.parent.mkdir(parents=True,exist_ok=True)
     try:
         data=json.loads(settings_file.read_text(encoding='utf-8'))
         if not isinstance(data,dict):data={}
     except (OSError,ValueError):data={}
-    data['avrdude_path']=str(Path(path).resolve())
+    data.update(updates)
     temporary=None
     try:
         with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=settings_file.parent,delete=False) as f:
@@ -33,3 +36,21 @@ def save_avrdude(settings_file,path):
         os.replace(temporary,settings_file)
     finally:
         if temporary and temporary.exists():temporary.unlink()
+
+
+def load_advanced(settings_file,defaults):
+    result=dict(defaults)
+    try:
+        data=json.loads(Path(settings_file).read_text(encoding='utf-8'))
+        saved=data.get('advanced',{}) if isinstance(data,dict) else {}
+        if isinstance(saved,dict):
+            for key in result:
+                if type(saved.get(key)) is bool: result[key]=saved[key]
+    except (OSError,ValueError,TypeError): pass
+    return result
+
+
+def save_advanced(settings_file,values):
+    if not all(type(value) is bool for value in values.values()):
+        raise ValueError('Advanced preferences must be booleans.')
+    _save_preferences(settings_file,{'advanced':dict(values)})

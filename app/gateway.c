@@ -1,4 +1,4 @@
-/* ATmega328P, 16 MHz. PC: 9600 8N1. Gadget: software UART 9600 8E1.
+/* ATmega328P, 16 MHz. PC: 115200 8N1. Gadget: software UART 9600 8E1.
  * Application-only updater. Write/erase below 0x08000800 is rejected.
  * No global erase, protection changes, option writes or GO command.
  */
@@ -7,10 +7,10 @@
 #include <util/delay.h>
 #include <stdint.h>
 
-/* CJP v6 status: the original Lite binary configures 16 GRB/800 kHz pixels
+/* CJP v8 status: the original Lite binary configures 16 GRB/800 kHz pixels
  * on Arduino A2 (PC2). Pixel 0 is blue when idle, green after H succeeds.
  * Updates occur only between complete UART transactions, before PC response.
- * The serial protocol remains CJP5 for compatibility with the tested host.
+ * PC link uses 115200 baud and CJP8 identification; gadget timing is unchanged.
  */
 static uint8_t led_pixels[49]; /* 48 stream bytes plus one safe look-ahead byte */
 static void status_led(uint8_t connected) {
@@ -263,12 +263,11 @@ static uint8_t write_application(uint32_t address,uint8_t count) {
     uint8_t sum=count-1;send_byte(sum);
     for(uint8_t i=0;i<count;i++){uint8_t b=payload[4+i];send_byte(b);sum^=b;}
     send_byte(sum);
-    if(!ack("WRITE_DATA") || !read_once(address,count))return 0;
-    for(uint8_t i=0;i<count;i++)if(reply[i]!=payload[4+i])return 0;
-    return 1;
+    /* Host verifies the whole page after writing and the full flash at end. */
+    return ack("WRITE_DATA");
 }
 static void dispatch(uint8_t length) {
-    if(command=='P' && !length){response(0,(const uint8_t *)"CJP5",4);return;}
+    if(command=='P' && !length){response(0,(const uint8_t *)"CJP8",4);return;}
     if(command=='H' && !length){ready=0;flash_kb=0;status_led(0);ready=handshake();status_led(ready);response(ready?0:1,&flash_kb,1);return;}
     if(!ready){response(2,0,0);return;}
     if(command=='R' && length==5) {
@@ -286,12 +285,12 @@ static void dispatch(uint8_t length) {
     ready=0;status_led(0);response(1,0,0);
 }
 int main(void) {
-    UCSR0A=0;UBRR0H=0;UBRR0L=103;
+    UCSR0A=_BV(U2X0);UBRR0H=0;UBRR0L=16;
     UCSR0C=_BV(UCSZ01)|_BV(UCSZ00);UCSR0B=_BV(RXEN0)|_BV(TXEN0);
     TCCR1A=0;TCCR1B=_BV(CS11);TCNT1=0;
     DDRC&=~(_BV(PC4)|_BV(PC5));PORTC|=_BV(PC4)|_BV(PC5);
     status_led(0);
-    msg("CJP APPLICATION TOOL v5; bootloader pages 0 and 1 excluded\r\n");
+    msg("CJP APPLICATION TOOL v8; bootloader pages 0 and 1 excluded\r\n");
     for(;;) {
         uint8_t b,length,hi,lo;
         if(!pc_byte(&b) || b!=0xc3)continue;
